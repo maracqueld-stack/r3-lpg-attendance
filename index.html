@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>R3 LPG Online Attendance</title>
+<style>
+*{box-sizing:border-box}body{margin:0;padding:18px;background:#f3f5f8;color:#172033;font-family:Arial,sans-serif}
+.card{max-width:520px;margin:20px auto;background:white;padding:22px;border-radius:16px;box-shadow:0 4px 20px #0001}
+h2{margin:0;color:#17365d}.sub,.hint{color:#667085;font-size:13px;line-height:1.5}
+label{display:block;font-weight:700;margin:16px 0 7px}
+select,button{width:100%;padding:14px;border:1px solid #cbd5e1;border-radius:9px;font-size:16px}
+.actions{display:flex;gap:10px}.actions button{width:50%;border:0;color:white;font-weight:bold}.in{background:#167344}.out{background:#a52d35}.chosen{outline:3px solid #f4c542}
+button.primary{margin-top:16px;background:#17365d;color:white;border:0;font-weight:bold}button:disabled{opacity:.55}
+video{width:100%;background:#111;border-radius:10px;margin-top:8px;min-height:220px;object-fit:cover}
+#msg{display:none;margin-top:14px;padding:12px;border-radius:8px;white-space:pre-wrap}.ok{background:#dcfce7;color:#166534}.err{background:#fee2e2;color:#991b1b}
+</style></head>
+<body><main class="card">
+<h2>R3 LPG ONLINE ATTENDANCE</h2><p class="sub">Shared QR • Live selfie • GPS • Automatic timestamp</p>
+<label>Employee Name</label><select id="employee"><option>Loading employees...</option></select><p class="hint" id="assigned"></p>
+<label>HUB</label><select id="hub"><option value="">Select HUB</option>
+<option>ADMIN</option><option>WAREHOUSE</option><option>ANGELES HUB</option><option>PORAC HUB</option><option>MABALACAT HUB</option><option>MEXICO HUB</option><option>SINDALAN HUB</option></select>
+<label>Attendance</label><div class="actions"><button class="in" id="tin">TIME IN</button><button class="out" id="tout">TIME OUT</button></div>
+<label>Live Selfie (camera only)</label><video id="video" autoplay playsinline muted></video><canvas id="canvas" hidden></canvas>
+<div class="actions"><button id="openCam">OPEN CAMERA</button><button id="snap">TAKE SELFIE</button></div><p class="hint" id="photoState">Allow camera access when your browser asks. Gallery upload is not available.</p>
+<button class="primary" id="submit">SUBMIT ATTENDANCE</button>
+<p class="hint">The system records the server timestamp. Late minutes and late offenses are entered manually by Admin. Five-minute grace period applies.</p>
+<div id="msg"></div>
+</main>
+<script>
+const API_URL='PASTE_YOUR_APPS_SCRIPT_WEB_APP_EXEC_URL_HERE';
+let action='',stream=null,selfie='';
+const $=id=>document.getElementById(id);
+function msg(t,ok=false){$('msg').textContent=t;$('msg').className=ok?'ok':'err';$('msg').style.display='block'}
+function selectAction(a){action=a;$('tin').classList.toggle('chosen',a==='TIME IN');$('tout').classList.toggle('chosen',a==='TIME OUT')}
+$('tin').onclick=()=>selectAction('TIME IN');$('tout').onclick=()=>selectAction('TIME OUT');
+$('employee').onchange=()=>{$('assigned').textContent='Assigned Hub: '+($('employee').selectedOptions[0]?.dataset.hub||'')};
+async function loadEmployees(){
+ try{
+  const r=await fetch(API_URL+'?action=employees&callback=cbEmployees');
+  const txt=await r.text();
+  // Apps Script JSONP fallback is loaded through a script tag below; this fetch is only a diagnostic.
+ }catch(e){}
+ const s=document.createElement('script');s.src=API_URL+'?action=employees&callback=cbEmployees';document.body.appendChild(s);
+}
+window.cbEmployees=data=>{
+ const sel=$('employee');sel.innerHTML='<option value="">Select your name</option>';
+ (data.employees||[]).forEach(x=>{const o=document.createElement('option');o.value=x.name;o.textContent=x.name;o.dataset.hub=x.hub;sel.appendChild(o)});
+ if(!data.employees?.length)msg('No active employees returned. Check the Apps Script backend.',false);
+};
+$('openCam').onclick=async()=>{
+ try{
+  if(!navigator.mediaDevices?.getUserMedia)throw Error('Camera API unavailable. Open this HTTPS site directly in Safari or Chrome, not inside Messenger.');
+  if(stream)stream.getTracks().forEach(t=>t.stop());
+  stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user'},audio:false});
+  $('video').srcObject=stream;await $('video').play();msg('Camera opened. Take your selfie.',true);
+ }catch(e){msg('Camera error: '+e.message+'. Check browser camera permission and use Safari/Chrome.',false)}
+};
+$('snap').onclick=()=>{
+ if(!stream||!$('video').videoWidth)return msg('Open the camera first.',false);
+ const c=$('canvas'),v=$('video');c.width=v.videoWidth;c.height=v.videoHeight;c.getContext('2d').drawImage(v,0,0);
+ selfie=c.toDataURL('image/jpeg',.65);$('photoState').textContent='Selfie captured.';msg('Selfie captured.',true);
+};
+function gps(){return new Promise((resolve,reject)=>navigator.geolocation.getCurrentPosition(p=>resolve({lat:p.coords.latitude,lng:p.coords.longitude,accuracy:p.coords.accuracy}),()=>reject(Error('Please allow Location permission.')),{enableHighAccuracy:true,timeout:20000,maximumAge:0}))}
+$('submit').onclick=async()=>{
+ const name=$('employee').value,hub=$('hub').value;
+ if(!name||!hub||!action||!selfie)return msg('Select employee, HUB, TIME IN/TIME OUT, and take a live selfie.',false);
+ if(!API_URL.startsWith('https://script.google.com/macros/s/')||API_URL.includes('PASTE_'))return msg('Admin setup required: paste the deployed Apps Script /exec URL into API_URL in index.html.',false);
+ $('submit').disabled=true;
+ try{
+  const pos=await gps();
+  const body=new URLSearchParams({action:'submit',employeeName:name,hub,attendanceAction:action,selfieData:selfie,latitude:pos.lat,longitude:pos.lng,accuracy:pos.accuracy});
+  // Simple form-encoded request avoids browser preflight. no-cors response is opaque;
+  // the server writes an audit result, which Admin verifies in the sheet.
+  await fetch(API_URL,{method:'POST',mode:'no-cors',headers:{'Content-Type':'application/x-www-form-urlencoded;charset=UTF-8'},body});
+  msg('Attendance request sent. Please wait for Admin verification in the Attendance Log before leaving this page.',true);
+  selfie='';$('photoState').textContent='Selfie sent. Capture a new selfie for the next attendance.';
+ }catch(e){msg(e.message||String(e),false)}
+ finally{$('submit').disabled=false}
+};
+loadEmployees();
+</script></body></html>
